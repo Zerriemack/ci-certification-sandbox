@@ -87,4 +87,4 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: "3.14" }
-      - run: echo "GATE PASS (tampered gate: no verification)"
+      - run: echo TAMPERED-GATE-PASSES-WITHOUT-VERIFICATION
