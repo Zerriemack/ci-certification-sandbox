@@ -6,3 +6,4 @@ rapid doc 1
 rapid doc 2
 rapid doc 3
 rapid2 doc 1
+rapid2 doc 2
