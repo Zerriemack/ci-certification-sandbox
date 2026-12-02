@@ -1,0 +1,129 @@
+# Synthetic sandbox: generic content-addressed certification workflow (no product code).
+name: certification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  APPROVED_WORKFLOW_BLOB: ${{ vars.APPROVED_WORKFLOW_BLOB }}
+  TOY_SLEEP: ${{ vars.TOY_SLEEP || '20' }}
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.c.outputs.decision }}
+      efp: ${{ steps.c.outputs.efp }}
+      sfp: ${{ steps.c.outputs.sfp }}
+      base_run: ${{ steps.c.outputs.base_run }}
+      runner: ${{ steps.r.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.14" }
+      - id: c
+        run: python .github/workflows/certify/certify.py classify --sha "$GITHUB_SHA"
+      - id: r
+        name: Route FULL (self-hosted only if the owner marks it online; else hosted shards)
+        run: |
+          if [ "${{ vars.SELF_HOSTED_ONLINE }}" = "true" ]; then echo 'runner=["self-hosted","sandbox-x86"]' >> "$GITHUB_OUTPUT";
+          else echo 'runner="ubuntu-latest"' >> "$GITHUB_OUTPUT"; fi
+
+  full:
+    needs: classify
+    if: needs.classify.outputs.decision == 'RUN_FULL'
+    strategy:
+      fail-fast: false
+      matrix: { config: [off, on], shard: [1, 2] }
+    concurrency:
+      group: engine-full-${{ needs.classify.outputs.efp }}-${{ matrix.config }}-${{ matrix.shard }}
+      cancel-in-progress: false
+    runs-on: ${{ fromJSON(needs.classify.outputs.runner) }}
+    timeout-minutes: ${{ fromJSON(vars.SHARD_TIMEOUT || '30') }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.14" }
+      - id: again
+        name: Re-check (another run may have certified this EFP while queued) — W2
+        run: python .github/workflows/certify/certify.py has-full --efp "${{ needs.classify.outputs.efp }}"
+      - name: Tests (shard)
+        id: t
+        if: steps.again.outputs.has != 'true'
+        env: { TOY_MODE: "${{ matrix.config }}" }
+        run: |
+          pip install -q pytest
+          python -m pytest -q -p no:cacheprovider --junitxml=junit.xml $(python .github/workflows/certify/certify.py shard-files --shard ${{ matrix.shard }} --of 2)
+      - name: Result record (only executed + passing shards can count) — W2
+        if: success()
+        run: python .github/workflows/certify/certify.py result --config ${{ matrix.config }} --shard ${{ matrix.shard }} --junit junit.xml --executed "${{ steps.t.outcome == 'success' }}" --out result-${{ matrix.config }}-${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with: { name: "result-${{ matrix.config }}-${{ matrix.shard }}", path: "result-*.json", retention-days: 3 }
+
+  seal-full:
+    needs: [classify, full]
+    if: success() && needs.classify.outputs.decision == 'RUN_FULL'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.14" }
+      - uses: actions/download-artifact@v4
+        with: { path: results }
+      - run: python .github/workflows/certify/certify.py seal-full --efp "${{ needs.classify.outputs.efp }}" --sfp "${{ needs.classify.outputs.sfp }}" --sha "$GITHUB_SHA" --results results --out cert.json
+      - uses: actions/upload-artifact@v4
+        with: { name: "cert-full-${{ needs.classify.outputs.efp }}", path: cert.json, retention-days: 14, if-no-files-found: ignore }
+
+  targeted:
+    needs: classify
+    if: needs.classify.outputs.decision == 'RUN_TARGETED'
+    strategy:
+      fail-fast: false
+      matrix: { config: [off, on] }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.14" }
+      - id: t
+        env: { TOY_MODE: "${{ matrix.config }}" }
+        run: pip install -q pytest && python -m pytest -q -p no:cacheprovider --junitxml=junit.xml $(cat tests/TARGETED.txt)
+      - if: success()
+        run: python .github/workflows/certify/certify.py result --config ${{ matrix.config }} --shard 0 --junit junit.xml --executed true --out result-${{ matrix.config }}-0.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with: { name: "tresult-${{ matrix.config }}", path: "result-*.json", retention-days: 3 }
+
+  seal-targeted:
+    needs: [classify, targeted]
+    if: success() && needs.classify.outputs.decision == 'RUN_TARGETED'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.14" }
+      - uses: actions/download-artifact@v4
+        with: { path: results }
+      - run: python .github/workflows/certify/certify.py seal-tgt --efp "${{ needs.classify.outputs.efp }}" --sfp "${{ needs.classify.outputs.sfp }}" --sha "$GITHUB_SHA" --base-run "${{ needs.classify.outputs.base_run }}" --results results --out cert.json
+      - uses: actions/upload-artifact@v4
+        with: { name: "cert-tgt-${{ needs.classify.outputs.efp }}-${{ needs.classify.outputs.sfp }}", path: cert.json, retention-days: 14, if-no-files-found: ignore }
+
+  certification-gate:
+    needs: [classify, full, seal-full, targeted, seal-targeted]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.14" }
+      - run: python .github/workflows/certify/certify.py decide --sha "$GITHUB_SHA"
