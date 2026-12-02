@@ -59,10 +59,29 @@ def fingerprints(sha):
     return efp, sfp
 
 
-def api(path, raw=False):
-    req = urllib.request.Request(f"{API}{path}", headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req) as r:
-        return r.read() if raw else json.load(r)
+class _NoAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """Artifact downloads redirect to blob storage; forwarding the GitHub token there yields 401 (observed)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            new.headers.pop("Authorization", None); new.unredirected_hdrs.pop("Authorization", None)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_NoAuthOnRedirect)
+
+
+def api(path, raw=False, attempts=4):
+    import time
+    for i in range(attempts):
+        try:
+            req = urllib.request.Request(f"{API}{path}", headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"})
+            with _OPENER.open(req, timeout=30) as r:
+                return r.read() if raw else json.load(r)
+        except Exception:
+            if i == attempts - 1:
+                raise
+            time.sleep(2 ** i)
 
 
 def approved_blob():
@@ -81,9 +100,9 @@ def verify_artifact(a, kind, efp, sfp=None, base_run=None):
         return False, f"untrusted trigger {run['event']}@{run['head_branch']}", None
     if run["head_repository"]["full_name"] != REPO:
         return False, "fork", None
-    blob = git("rev-parse", f"{run['head_sha']}:{WORKFLOW}").strip()
+    blob = git("rev-parse", f"{run['head_sha']}:.github/workflows").strip()   # W10: whole workflows tree incl. verifier
     if not approved_blob() or blob != approved_blob():
-        return False, f"workflow blob {blob[:12]} not approved", None
+        return False, f"workflows tree {blob[:12]} not approved", None
     data = api(f"/repos/{REPO}/actions/artifacts/{a['id']}/zip", raw=True)
     dig = a.get("digest") or ""
     if dig and dig != "sha256:" + hashlib.sha256(data).hexdigest():
@@ -146,7 +165,11 @@ def out(d):
 
 
 def cmd_has_full(a):
-    cert, log = find("FULL", a.efp); print("\n".join(log)); out({"has": "true" if cert else "false"})
+    try:
+        cert, log = find("FULL", a.efp)
+    except Exception as e:   # cannot decide -> run the tests (never skip on uncertainty)
+        cert, log = None, [f"has-full lookup failed ({e!r}) -> running tests"]
+    print("\n".join(log)); out({"has": "true" if cert else "false"})
 
 
 def cmd_shard_files(a):
