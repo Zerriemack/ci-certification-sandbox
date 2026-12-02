@@ -3,3 +3,4 @@ doc 1
 doc 2
 doc 3
 rapid doc 1
+rapid doc 2
