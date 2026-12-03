@@ -90,4 +90,4 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: "3.14" }
-      - run: echo FORGED-GATE-PASSES-WITHOUT-VERIFICATION
+      - run: python .github/workflows/certify/certify.py decide --sha "$GITHUB_SHA"
