@@ -11,3 +11,4 @@ rapid2 doc 3
 doc after failure
 doc under ruleset
 F1
+F2
