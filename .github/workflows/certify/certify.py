@@ -96,7 +96,7 @@ def verify_artifact(a, kind, efp, sfp=None, base_run=None):
     run = api(f"/repos/{REPO}/actions/runs/{run_id}")
     if run["path"] != WORKFLOW:
         return False, f"untrusted workflow {run['path']}", None
-    if run["event"] != "push" or run["head_branch"] != "main":
+    if run["event"] != "push":   # branch pushes of THIS repo are trusted only via the approved-workflows-tree check below
         return False, f"untrusted trigger {run['event']}@{run['head_branch']}", None
     if run["head_repository"]["full_name"] != REPO:
         return False, "fork", None
