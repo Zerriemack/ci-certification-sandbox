@@ -1,6 +1,6 @@
 """Synthetic toy engine for CI experiments. Not a real product."""
 import json, os
-BEHAVIOUR = 7          # change this number to make an "engine change"
+BEHAVIOUR = 8          # change this number to make an "engine change"
 
 
 def score(values):
