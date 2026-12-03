@@ -71,10 +71,18 @@ class _NoAuthOnRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoAuthOnRedirect)
 
 
+FAULT = os.environ.get("CERT_FAULT", "").strip()
+_flaky = {"n": 0}
+
+
 def api(path, raw=False, attempts=4):
     import time
     for i in range(attempts):
         try:
+            if FAULT == "api-down":
+                raise OSError("injected: API unavailable")
+            if FAULT == "flaky-once" and _flaky["n"] == 0:
+                _flaky["n"] += 1; raise OSError("injected: transient failure")
             req = urllib.request.Request(f"{API}{path}", headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"})
             with _OPENER.open(req, timeout=30) as r:
                 return r.read() if raw else json.load(r)
@@ -103,7 +111,16 @@ def verify_artifact(a, kind, efp, sfp=None, base_run=None):
     blob = git("rev-parse", f"{run['head_sha']}:.github/workflows").strip()   # W10: whole workflows tree incl. verifier
     if not approved_blob() or blob != approved_blob():
         return False, f"workflows tree {blob[:12]} not approved", None
+    import datetime as _dt
+    max_h = float(os.environ.get("CERT_MAX_AGE_HOURS") or 24 * 30)
+    age_h = (_dt.datetime.now(_dt.timezone.utc) - _dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00"))).total_seconds() / 3600
+    if age_h > max_h:
+        return False, f"expired ({age_h:.2f} h > {max_h} h)", None
+    if str(run_id) in {x.strip() for x in os.environ.get("CERT_REVOKED_RUNS", "").split(",") if x.strip()}:
+        return False, "revoked run", None
     data = api(f"/repos/{REPO}/actions/artifacts/{a['id']}/zip", raw=True)
+    if FAULT == "corrupt-download":
+        data = data[:-7] + b"tamper!"
     dig = a.get("digest") or ""
     if dig and dig != "sha256:" + hashlib.sha256(data).hexdigest():
         return False, "artifact digest mismatch", None
@@ -127,7 +144,7 @@ def verify_artifact(a, kind, efp, sfp=None, base_run=None):
 
 def find(kind, efp, sfp=None, base_run=None):
     name = f"cert-full-{efp}" if kind == "FULL" else f"cert-tgt-{efp}-{sfp}"
-    arts = api(f"/repos/{REPO}/actions/artifacts?name={name}&per_page=100").get("artifacts", [])
+    arts = [] if FAULT == "missing" else api(f"/repos/{REPO}/actions/artifacts?name={name}&per_page=100").get("artifacts", [])
     log = []
     for a in sorted(arts, key=lambda a: a["created_at"], reverse=True):
         try:

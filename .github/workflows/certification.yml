@@ -11,6 +11,9 @@ env:
   GH_TOKEN: ${{ github.token }}
   APPROVED_WORKFLOW_BLOB: ${{ vars.APPROVED_WORKFLOW_BLOB }}
   TOY_SLEEP: ${{ vars.TOY_SLEEP || '20' }}
+  CERT_FAULT: ${{ vars.CERT_FAULT }}
+  CERT_MAX_AGE_HOURS: ${{ vars.CERT_MAX_AGE_HOURS }}
+  CERT_REVOKED_RUNS: ${{ vars.CERT_REVOKED_RUNS }}
 jobs:
   classify:
     runs-on: ubuntu-latest
